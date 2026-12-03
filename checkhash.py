@@ -1,4 +1,4 @@
-#!/usr/bin/python2 -tt
+#!/usr/bin/env python3
 # vim: fileencoding=utf8
 #{{{ License header: MIT
 # Copyright (c) 2016 Till Maas <opensource@till.name>
@@ -24,7 +24,7 @@
 
 # generic hash checking tool
 
-from binascii import hexlify, unhexlify
+import binascii
 import hashlib
 import sys
 
@@ -38,8 +38,11 @@ def get_lengthmap():
     lowercase
     """
     lengthmap = {}
-    for algorithm in hashlib.algorithms:
+    for algorithm in sorted(hashlib.algorithms_guaranteed):
         hashlength = hashlib.new(algorithm).digest_size
+        # Skip variable-length algorithms like shake_128 / shake_256
+        if hashlength == 0:
+            continue
         lengthmap.setdefault(hashlength, []).append(algorithm)
     return lengthmap
 
@@ -52,12 +55,11 @@ def checkfile(checksum, filename, known_algorithm=None):
     ascii checksum
 
     filename: Filename with binary indicator
-    leading asterisks means binary, leading space means text
+    leading asterisk means binary, leading space means text
     """
-
     try:
-        binary_checksum = unhexlify(checksum)
-    except TypeError:
+        binary_checksum = binascii.unhexlify(checksum)
+    except (binascii.Error, ValueError):
         return False
 
     hashers = {}
@@ -67,25 +69,24 @@ def checkfile(checksum, filename, known_algorithm=None):
             hashers[hasher] = algorithm
     else:
         known_algorithm = known_algorithm.lower()
-        hasher = getattr(hashlib, known_algorithm)()
+        hasher = hashlib.new(known_algorithm)
         hashers[hasher] = known_algorithm
 
-    if filename[0] == "*":
-        mode = "rb"
-    else:
-        mode = "r"
+    if not filename:
+        return False
     filename = filename[1:]  # remove binary indicator
 
     try:
-        with open(filename, mode) as ifile:
+        with open(filename, "rb") as ifile:
             while True:
                 data = ifile.read(BUFFERSIZE)
                 if not data:
                     break
                 for hasher in hashers:
                     hasher.update(data)
-    except IOError:
+    except OSError:
         return False
+
     result = []
     for hasher, algorithm in hashers.items():
         calculated = hasher.digest()
@@ -94,27 +95,24 @@ def checkfile(checksum, filename, known_algorithm=None):
             extra = ""
         else:
             check = "BAD"
-            extra = " {} != {}".format(hexlify(calculated),
-                                       hexlify(binary_checksum))
-        result.append("{} {}: {}{}".format(check, algorithm, filename,
-                                           extra)
-                      )
+            extra = f" {calculated.hex()} != {binary_checksum.hex()}"
+        result.append(f"{check} {algorithm}: {filename}{extra}")
     return result
 
 
 if __name__ == "__main__":
     bad_lines = 0
-    with open(sys.argv[1], "r") as ifile:
+    with open(sys.argv[1], "r", encoding="utf-8") as ifile:
         for line in ifile:
+            line = line.rstrip("\r\n")
             result = None
-            if "  " or " *" in line:
-                line = line.rstrip("\n")
+            if "  " in line or " *" in line:
                 try:
                     checksum, filename = line.split(" ", 1)
                     result = checkfile(checksum, filename)
                 except ValueError:
                     pass
-            if " = " in line:
+            elif " = " in line:
                 # example: MD5 (/dev/null) = d41d8cd98f00b204e9800998ecf8427e
                 try:
                     algorithm = line.split(" ", 1)[0]
@@ -123,7 +121,6 @@ if __name__ == "__main__":
                                     -(len(checksum) + len(") = "))]
                     # Add binary indicator to filename
                     filename = "*" + filename
-                    # print(algorithm, filename, checksum)
                     result = checkfile(checksum, filename,
                                        known_algorithm=algorithm)
                 except ValueError:
@@ -134,4 +131,4 @@ if __name__ == "__main__":
             bad_lines += 1
 
     if bad_lines > 1:
-        print("{} lines ignored".format(bad_lines))
+        print(f"{bad_lines} lines ignored")
